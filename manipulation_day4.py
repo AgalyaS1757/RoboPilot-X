@@ -20,7 +20,7 @@ FINGER_OPEN, FINGER_CLOSED, GRIP_FORCE = 0.0, 0.03, 30
 APPROACH_Z = 0.35      # link-6 height while travelling
 GRASP_Z = 0.16         # fingertips end up ~1 cm above the table
 PLACE_Z = 0.175        # cube bottom ~5 mm above the tray
-RETREAT = [0.5, 0.45, 0.35]
+RETREAT = [0.5, 0.45, 0.35]   # park the arm out of the camera's way
 WORKSPACE = {"x": (0.25, 0.8), "y": (-0.4, 0.4)}
 SCENE_NAMES = {"red": "red_cube", "green": "green_cube", "blue": "blue_tray"}
 
@@ -149,13 +149,17 @@ if __name__ == "__main__":
     gid = build_gripper(robot)
     step(120)
 
-    # Park the arm, look at the scene once to find the tray and check what is visible
-    move(robot, RETREAT)
+    # Look at the scene BEFORE the arm moves: the tray never moves, and the parked arm
+    # would hide part of it and shift its detected centre.
     dets = pc.detect_objects(rp.capture("scene_start.png"))
     visible = {SCENE_NAMES[c] for c in dets}
     if "blue" not in dets:
         raise SystemExit("Robot says: I can't see the blue tray.")
+    if dets["blue"]["area"] < 1500:    # a clear view is ~1800 px
+        raise SystemExit(f"Robot says: the tray looks partly hidden "
+                         f"(area {dets['blue']['area']:.0f}px), so I won't trust its position.")
     tray_xy = dets["blue"]["xy"]
+    move(robot, RETREAT)
 
     # Build the job list: (object name, offset inside the tray)
     if args.sort:
