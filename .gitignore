@@ -1,4 +1,7 @@
 __pycache__/
 *.png
+!results/report/figures/*.png
 *.pt
+*.zip
 .ipynb_checkpoints/
+sample_data/
