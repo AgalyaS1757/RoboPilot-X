@@ -7,6 +7,9 @@ unchanged (noise model, policies 0-7, scoring) and adds two policies:
      learned detectors disagree (threshold = a percentile of their disagreement on the
      calibration split of the training data)
   9  random looks at the same rate as policy 6 (control: is it just "more looks"?)
+  8m two-detector disagreement whose threshold is set so that it looks exactly as often as
+     policy 6 (label-free: uses only the detectors' disagreement on the test inputs). Added for
+     Stage 1b; it does not change any other policy's numbers.
 
   python offline_extra_day13.py --train-data datasets/episodes.csv --test-data datasets/test_new.csv
 See docs/preregistration_stage1.md for the hypotheses and decision rules fixed in advance.
@@ -52,6 +55,11 @@ def run_repeat(train_raw, test_raw, scale, rep, percentiles, costs):
         pol[f"8 two-detector disagreement (P{q})"] = (np.where(trig, mean4 >= 0.5, mean2 >= 0.5),
                                                       trig.astype(float))
     rate6 = pol["6 observe on disagreement"][1].mean()
+    spread = np.abs(p1a - p1b)                                 # rate-matched two-detector trigger
+    k = int(round(rate6 * len(spread)))
+    trigm = spread >= np.sort(spread)[::-1][k - 1] if k > 0 else np.zeros(len(spread), bool)
+    pol["8m two-detector disagreement (rate-matched)"] = (
+        np.where(trigm, mean4 >= 0.5, mean2 >= 0.5), trigm.astype(float))
     rtrig = np.random.default_rng(555 + rep).random(len(yte)) < rate6
     pol["9 random looks (rate of policy 6)"] = (np.where(rtrig, (p1a + p2a) / 2 >= 0.5, p1a >= 0.5),
                                                 rtrig.astype(float))
