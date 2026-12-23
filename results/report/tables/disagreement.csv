@@ -1,0 +1,6 @@
+case,n,failures,p_fail
+both alarm,186,181,0.973
+only A (learned),0,0,
+only B (rules),40,5,0.125
+neither alarm,274,27,0.099
+A uncertain (0.3-0.7),34,9,0.265

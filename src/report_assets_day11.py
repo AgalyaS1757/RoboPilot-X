@@ -45,23 +45,23 @@ def boot_ci(x, n=2000, seed=0):
     return float(np.percentile(m, 2.5)), float(np.percentile(m, 97.5))
 
 
-def fmt(v):
+def fmt(v, dec=1):
     if isinstance(v, (float, np.floating)):
-        return "" if np.isnan(v) else f"{v:.1f}"
+        return "" if np.isnan(v) else f"{v:.{dec}f}"
     return str(v)
 
 
-def md_table(df):
+def md_table(df, dec=1):
     cols = list(df.columns)
     lines = ["| " + " | ".join(cols) + " |", "|" + "|".join("---" for _ in cols) + "|"]
-    lines += ["| " + " | ".join(fmt(v) for v in r) + " |" for r in df.itertuples(index=False)]
+    lines += ["| " + " | ".join(fmt(v, dec) for v in r) + " |" for r in df.itertuples(index=False)]
     return "\n".join(lines)
 
 
-def save(df, name, outdir, md, title, note=""):
+def save(df, name, outdir, md, title, note="", dec=1):
     os.makedirs(f"{outdir}/tables", exist_ok=True)
     df.to_csv(f"{outdir}/tables/{name}.csv", index=False)
-    md.append(f"### {title}\n\n{md_table(df)}\n" + (f"\n{note}\n" if note else ""))
+    md.append(f"### {title}\n\n{md_table(df, dec)}\n" + (f"\n{note}\n" if note else ""))
 
 
 # ---------------------------------------------------------------- tables
@@ -82,10 +82,10 @@ def system_table(d):
     return pd.DataFrame(rows)
 
 
-def paired_table(d):
+def paired_table(d, pairs=None):
     P, S = piv(d, "final_success"), piv(d, "steps")
     rows = []
-    for x, y in PAIRS:
+    for x, y in (pairs or PAIRS):
         if x in P and y in P:
             ds, dt = (P[x] - P[y]).dropna(), (S[x] - S[y]).dropna()
             s_lo, s_hi, t_lo, t_hi = *boot_ci(ds), *boot_ci(dt)
@@ -122,8 +122,76 @@ def by_fault(d):
     return rate.reset_index().rename(columns={"fault": "injected fault"})
 
 
+# ---------------------------------------------------------------- offline stages (1 and 1b)
+STAGES = [("Stage 1", "seeds 60000-60299", "stage1", "stage1_cfa5"),
+          ("Stage 1b", "seeds 61000-61299", "stage1b", "stage1b_cfa5")]
+KEY_OTHERS = ["8 two-detector disagreement (P85)", "8 two-detector disagreement (P95)",
+              "8m two-detector disagreement (rate-matched)", "9 random looks (rate of policy 6)"]
+
+
+def stage_hypothesis_table(R):
+    """Policy 6 against the two-detector and random-look policies, from the saved paired files."""
+    rows = []
+    for label, seeds, d2, d5 in STAGES:
+        for cost_label, folder in [("false alarm 2", d2), ("false alarm 5", d5)]:
+            p = f"{R}/{folder}/stage1_paired.csv"
+            if not os.path.exists(p):
+                continue
+            pr = pd.read_csv(p)
+            for noise in (1.0, 2.0):
+                for other in KEY_OTHERS:
+                    r = pr[(pr.noise == noise) & (pr.other == other)]
+                    if r.empty:
+                        continue
+                    r = r.iloc[0]
+                    verdict = ("policy 6 cheaper, clear" if r["clear"] == "clear" and r["diff"] < 0 else
+                               "policy 6 costlier, clear" if r["clear"] == "clear" else "not clear")
+                    rows.append({"stage": label, "cost setting": cost_label, "noise": f"{noise:.1f}",
+                                 "compared with": other.split(" ", 1)[1], "cost difference": r["diff"],
+                                 "CI half-width": r["ci_half"], "verdict": verdict})
+    return pd.DataFrame(rows)
+
+
+def stage_policy_table(R, folder):
+    p = f"{R}/{folder}/stage1_policies.csv"
+    if not os.path.exists(p):
+        return None
+    pol = pd.read_csv(p)
+    cost = pol.pivot(index="policy", columns="noise", values="cost").add_prefix("cost @ noise ")
+    looks = pol.pivot(index="policy", columns="noise", values="looks_per_episode").add_prefix("looks @ noise ")
+    return pd.concat([cost, looks], axis=1).reset_index().round(3)
+
+
+def fig_forest(R, outdir):
+    series = {}
+    for label, seeds, d2, d5 in STAGES:
+        p = f"{R}/{d2}/stage1_paired.csv"
+        if os.path.exists(p):
+            pr = pd.read_csv(p)
+            series[label] = pr[pr.noise == 2.0].set_index("other")
+    if not series:
+        return
+    names = list(dict.fromkeys(n for s_ in series.values() for n in s_.index))
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    for k, (label, s_) in enumerate(series.items()):
+        ys = [i + (k - (len(series) - 1) / 2) * 0.28 for i, n in enumerate(names) if n in s_.index]
+        keep = [n for n in names if n in s_.index]
+        ax.errorbar(s_.loc[keep, "diff"], ys, xerr=s_.loc[keep, "ci_half"], fmt="o", capsize=3, label=label)
+    ax.axvline(0, color="black", lw=0.8)
+    ax.set_yticks(range(len(names)))
+    ax.set_yticklabels([n.split(" ", 1)[1] for n in names], fontsize=7)
+    ax.invert_yaxis()
+    ax.set_xlabel("cost of policy 6 minus cost of the other policy (negative = policy 6 cheaper)")
+    ax.set_title("Offline comparison at sensor noise 2.0, false-alarm cost 2 (95% CI over noise draws)")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    os.makedirs(f"{outdir}/figures", exist_ok=True)
+    fig.savefig(f"{outdir}/figures/offline_forest_noise2.png", dpi=160)
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------- figures
-def fig_success(tab, outdir, title):
+def fig_success(tab, outdir, title, name="success_by_system.png"):
     os.makedirs(f"{outdir}/figures", exist_ok=True)
     fig, ax = plt.subplots(figsize=(8, 4))
     y = tab["success %"].to_numpy()
@@ -133,7 +201,7 @@ def fig_success(tab, outdir, title):
     ax.set_ylim(0, 100)
     ax.set_title(title)
     fig.tight_layout()
-    fig.savefig(f"{outdir}/figures/success_by_system.png", dpi=160)
+    fig.savefig(f"{outdir}/figures/{name}", dpi=160)
     plt.close(fig)
 
 
@@ -240,6 +308,43 @@ if __name__ == "__main__":
                           "ORDER BY failure_type, success_pct DESC", db)
         md.append("## Experience memory (warm-up, random action order)\n")
         save(mem, "memory", out, md, "Success rate of each recovery action in the memory")
+
+    stage_tab = stage_hypothesis_table(R)
+    if len(stage_tab):
+        md.append("## Offline Stage 1 and Stage 1b: does the kind of disagreement matter?\n\n"
+                  "Two independent fresh test sets, 10 noise draws each. Intervals cover measurement-noise "
+                  "draws only, not which 300 episodes were drawn, so they understate the true uncertainty.\n")
+        save(stage_tab, "stage1_hypotheses", out, md,
+             "Policy 6 (look again when the learned and rule monitors disagree) against the alternatives",
+             "Negative cost difference = policy 6 cheaper. Hypotheses were fixed in docs/preregistration_stage1*.md.",
+             dec=3)
+        for label, seeds, d2, d5 in STAGES:
+            t = stage_policy_table(R, d2)
+            if t is not None:
+                save(t, f"{d2}_policy_costs", out, md, f"{label} policy costs and look rates ({seeds}, false alarm 2)",
+                     dec=3)
+        fig_forest(R, out)
+
+    p = f"{R}/stage2_noise2.csv"
+    if os.path.exists(p):
+        d = pd.read_csv(p)
+        md.append(f"## Stage 2: closed loop at sensor noise 2.0 ({d.seed.nunique()} held-out scenarios)\n")
+        t2 = system_table(d)
+        save(t2, "stage2_systems", out, md, "Systems (noise 2.0, 2 attempts)")
+        pt = paired_table(d, [("E_nomem", "E_A"), ("E_nomem", "E_B"), ("E_nomem", "B2")])
+        save(pt, "stage2_paired", out, md, "Pre-registered comparisons (C1 = E_nomem vs E_A, C2 = E_nomem vs E_B)",
+             "A hypothesis counts as supported only if the success-difference interval excludes zero in the "
+             "positive direction (docs/preregistration_stage2.md).")
+        for tag, other in [("C1", "E_nomem minus E_A"), ("C2", "E_nomem minus E_B")]:
+            r = pt[pt["comparison"] == other]
+            if len(r):
+                r = r.iloc[0]
+                ok = r["CI low"] > 0
+                md.append(f"**{tag} ({other}): {'supported' if ok else 'not supported'}** "
+                          f"(success difference {r['success diff (pts)']:+.1f} points, "
+                          f"CI [{r['CI low']:+.1f}, {r['CI high']:+.1f}]).\n")
+        fig_success(t2, out, f"Closed-loop success at noise 2.0 ({d.seed.nunique()} scenarios, 95% CI)",
+                    name="stage2_success_by_system.png")
 
     md.append("## Limitations to carry into the report\n\n"
               "- Simulation only: no physical robot was used.\n"

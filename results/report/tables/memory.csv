@@ -1,0 +1,9 @@
+failure_type,action,n,success_pct
+bad_place,replace_at_tray,11,91.0
+bad_place,reobserve_then_regrasp,14,79.0
+missed_grasp,reobserve_then_regrasp,25,40.0
+missed_grasp,reposition_and_regrasp,20,0.0
+post_release_miss,reobserve_then_regrasp,15,87.0
+post_release_miss,reposition_and_regrasp,10,0.0
+slip_drop,reobserve_then_regrasp,28,29.0
+slip_drop,reposition_and_regrasp,20,5.0
